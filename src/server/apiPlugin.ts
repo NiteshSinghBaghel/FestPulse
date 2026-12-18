@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
+import nodemailer from 'nodemailer';
 import type { Plugin, Connect } from 'vite';
 import { PostgresService, POSTGRES_SCHEMA_SQL } from './postgresService';
 import { MongoDbService } from './mongoService';
@@ -67,6 +68,62 @@ interface DatabaseSchema {
   };
   passwordResetTokens?: Record<string, { email: string; role: string; createdAt: string; expiresAt: number }>;
   hostPayoutProfiles?: Record<string, any>;
+}
+
+async function sendPasswordResetEmail(email: string, resetLink: string): Promise<{ sent: boolean; error?: string }> {
+  const smtpHost = getEnvKey('SMTP_HOST', '');
+  if (!smtpHost) {
+    return { sent: false, error: 'SMTP_HOST is not configured.' };
+  }
+
+  const smtpPort = Number(getEnvKey('SMTP_PORT', '587'));
+  const smtpSecure = getEnvKey('SMTP_SECURE', smtpPort === 465 ? 'true' : 'false').toLowerCase() === 'true';
+  const smtpUser = getEnvKey('SMTP_USER', '');
+  const smtpPassword = getEnvKey('SMTP_PASSWORD', '');
+  const from = getEnvKey('SMTP_FROM', smtpUser || 'FestPulse');
+  const safeEmail = email.replace(/[<>&"']/g, '');
+  const safeResetLink = resetLink.replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[character] || character);
+
+  try {
+    const transporter = nodemailer.createTransport({
+      host: smtpHost,
+      port: smtpPort,
+      secure: smtpSecure,
+      auth: smtpUser && smtpPassword ? {
+        user: smtpUser,
+        pass: smtpPassword,
+      } : undefined,
+    });
+
+    await transporter.sendMail({
+      from,
+      to: safeEmail,
+      subject: 'Reset your FestPulse password',
+      text: `We received a request to reset your FestPulse password.\n\nOpen this link within 1 hour:\n${resetLink}\n\nIf you did not request it, ignore this email.`,
+      html: `
+        <div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;padding:24px;color:#1e293b">
+          <h2 style="margin-top:0">Reset your FestPulse password</h2>
+          <p>We received a request to reset the password for your FestPulse account.</p>
+          <p style="margin:24px 0">
+            <a href="${safeResetLink}" style="display:inline-block;padding:12px 18px;background:#4f46e5;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:bold">
+              Reset Password
+            </a>
+          </p>
+          <p>This link expires in 1 hour. If you did not request it, you can ignore this email.</p>
+        </div>
+      `,
+    });
+
+    return { sent: true };
+  } catch (err: any) {
+    return { sent: false, error: err?.message || 'SMTP email delivery failed.' };
+  }
 }
 
 function readEnvRazorpayConfig(): RazorpayConfigSchema {
@@ -1498,10 +1555,9 @@ export const apiMiddleware = async (req: any, res: any, next: any) => {
             }
 
             if (!account) {
-              const portalLabel = targetRole === 'host' ? 'Host / Organizer' : 'Student';
-              return sendJson(res, 404, {
-                success: false,
-                error: `No registered ${portalLabel} account found with "${email}". Please check your email or register a new account.`
+              return sendJson(res, 200, {
+                success: true,
+                message: 'If this email is registered, a password reset link has been sent.',
               });
             }
 
@@ -1512,10 +1568,9 @@ export const apiMiddleware = async (req: any, res: any, next: any) => {
             const registeredRole = normalizedRegistered;
 
             if (normalizedTarget && normalizedRegistered !== normalizedTarget) {
-              const registeredPortal = normalizedRegistered === 'host' ? 'Host / Organizer' : 'Student';
-              return sendJson(res, 400, {
-                success: false,
-                error: `"${email}" is registered as a ${registeredPortal} account. Please switch to the ${registeredPortal} login portal to reset your password.`
+              return sendJson(res, 200, {
+                success: true,
+                message: 'If this email is registered, a password reset link has been sent.',
               });
             }
 
@@ -1546,12 +1601,16 @@ export const apiMiddleware = async (req: any, res: any, next: any) => {
             const cleanOrigin = hostOrigin.replace(/\/+$/, '');
             const resetLink = `${cleanOrigin}/?mode=resetPassword&resetToken=${token}`;
 
-            console.log(`[AUTH] Genuine password reset link generated for ${email} (${registeredRole}): ${resetLink}`);
+            const emailResult = await sendPasswordResetEmail(email, resetLink);
+            if (!emailResult.sent) {
+              console.error(`[AUTH] Password reset email failed for ${email}: ${emailResult.error}`);
+            } else {
+              console.log(`[AUTH] Password reset email dispatched to ${email} (${registeredRole})`);
+            }
 
             return sendJson(res, 200, {
               success: true,
-              message: `A secure password reset link has been dispatched to ${email}.`,
-              resetLink,
+              message: 'If this email is registered, a password reset link has been sent.',
               email,
               role: registeredRole,
             });

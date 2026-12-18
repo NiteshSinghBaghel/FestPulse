@@ -678,23 +678,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         userProfile = await FirebaseDbService.findUserByEmail(cleanEmail);
       }
 
-      // If user is not registered at all -> do NOT send email and inform user immediately
-      if (!account && !userProfile) {
-        const portalText = targetRole === 'host' ? 'Host / Organizer' : 'Student';
-        return {
-          success: false,
-          error: `No registered ${portalText} account found with "${cleanEmail}". Please verify your email or create a new account first.`
-        };
-      }
+      // Unknown accounts intentionally receive the same success response to prevent
+      // account/email enumeration. The server performs the actual registered-account check.
 
-      // 2. ROLE CHECK FOR BOTH LOGINS: Ensure user is resetting from their matching portal
+      // 2. ROLE CHECK FOR BOTH LOGINS: The server returns the same generic result
+      // for mismatched or unknown accounts.
       const registeredRole = account?.role || userProfile?.role;
       if (targetRole && registeredRole && registeredRole !== targetRole) {
-        const currentPortal = targetRole === 'host' ? 'Host / Organizer' : 'Student';
-        const registeredPortal = registeredRole === 'host' ? 'Host / Organizer' : 'Student';
         return {
-          success: false,
-          error: `"${cleanEmail}" is registered as a ${registeredPortal} account. Please switch to the ${registeredPortal} login portal to reset your password.`
+          success: true,
+          message: 'If this email is registered, a password reset link has been sent.',
         };
       }
 
